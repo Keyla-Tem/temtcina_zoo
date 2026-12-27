@@ -130,8 +130,7 @@ SELECT count(*) AS after FROM feedings;
 
 ROLLBACK;
 
--- 13. Какие три самых тяжёлых животных
--- есть внутри каждого вида?
+-- 13. До трёх самых тяжёлых животных внутри каждого вида?
 WITH ranked_animals AS (
     SELECT
         s.name AS species,

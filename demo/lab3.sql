@@ -54,11 +54,11 @@ SELECT updated_at = now() FROM animals WHERE id = 1;
 
 -- *
 
--- 12. Отчёт по видам до обновления: у тигров 162 кормления (снимок на момент создания базы)
+-- 12. Сколько кормлений тигров в сохранённом отчёте?
 -- expect: value 162
 SELECT feeding_count FROM mv_species_feeding_report WHERE species = 'Амурский тигр';
 
--- 13. Обновляем отчёт: добавилось кормление из шага 4, теперь 163
+-- 13. Обновляем отчёт и смотрим число кормлений тигров
 -- expect: value 6830
 REFRESH MATERIALIZED VIEW mv_species_feeding_report;
 SELECT feeding_count FROM mv_species_feeding_report WHERE species = 'Амурский тигр';
