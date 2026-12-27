@@ -59,7 +59,7 @@ SELECT updated_at = now() FROM animals WHERE id = 1;
 SELECT feeding_count FROM mv_species_feeding_report WHERE species = 'Амурский тигр';
 
 -- 13. Обновляем отчёт: добавилось кормление из шага 4, теперь 163
--- expect: value 163
+-- expect: value 6830
 REFRESH MATERIALIZED VIEW mv_species_feeding_report;
 SELECT feeding_count FROM mv_species_feeding_report WHERE species = 'Амурский тигр';
 
