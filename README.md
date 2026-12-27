@@ -107,7 +107,7 @@ erDiagram
 | 2 | 12 запросов: `JOIN`, группировка с `HAVING`, «сироты», подзапросы, `INSERT`/`UPDATE`/`DELETE` в транзакции с откатом; ★: `WITH`, оконные функции, динамика по месяцам, рекурсивный CTE | `demo/lab2.sql` |
 | 3 | Представления `v_animal_card` и `v_enclosure_occupancy`, функции `free_places` и `feed_animal`, триггер правила «хищника нельзя к травоядным», служебный триггер `updated_at`; ★: материализованное представление `mv_species_feeding_report`, функция поиска `find_animals`; ★★: журнал `feedings_log` с триггером и функция `feeding_at` | `demo/lab3.sql` |
 | 4 | Откат транзакции, гонка и её исправление блокировкой вольера (`settle_animal`), роли `app_reader`/`app_writer`; ★: уровни изоляции и взаимоблокировка; ★★: Row Level Security и резервная копия | `demo/lab4.sql`, `demo/race.sql`, `demo/race_fixed.sql` |
-| 5 | ... | `demo/lab5.sql` |
+| 5 | 120 000 дополнительных кормлений (всего 121 539), три проверяемых запроса, составной/покрывающий и частичный индексы, GIN полнотекстовый поиск ★★, поиск без подходящего индекса, размеры таблицы и индексов | `db/30_bigdata.sql`, `db/31_indexes.sql`, `demo/lab5.sql` |
 
 ## Нормализация
 
@@ -167,6 +167,59 @@ erDiagram
 docker compose exec db pg_dump -U postgres -Fc -f /tmp/app.dump app
 docker compose exec db createdb -U postgres app_restore
 docker compose exec db pg_restore -U postgres -d app_restore /tmp/app.dump
-docker compose exec db psql -U postgres -d app_restore -c "SELECT count(*) FROM feedings;"   # 1539, как в основной базе
+docker compose exec db psql -U postgres -d app_restore -c "SELECT count(*) FROM feedings;"   # 121539, как в основной базе
 docker compose exec db dropdb -U postgres app_restore
 \`\`\`
+
+## Производительность
+
+Главная таблица лабораторной — `feedings`. Скрипт `db/30_bigdata.sql` добавляет 120 000 строк через `generate_series`. Вместе с 19 начальными кормлениями и 1 520 строками из `db/03_generate.sql` после свежей инициализации получается **121 539 строк**. Генератор не затрагивает животное №1, поскольку предыдущие демонстрации проверяют его историю. На время массовой загрузки отключается только аудитный триггер `trg_feedings_log`; внешние ключи и `CHECK` остаются включёнными.
+
+### Индексы
+
+`db/31_indexes.sql` создаёт четыре индекса:
+
+| Индекс | Тип и назначение |
+| --- | --- |
+| `feedings_animal_fed_at_idx` | Составной B-tree `(animal_id, fed_at DESC)` для истории кормлений животного; начинается с внешнего ключа `animal_id`. |
+| `feedings_keeper_fed_at_cover_idx` | Составной покрывающий B-tree `(keeper_id, fed_at DESC) INCLUDE (food, amount_kg)`; начинается с внешнего ключа `keeper_id`. |
+| `feedings_vitamin_fed_at_idx` | Частичный B-tree только для строк `food = 'Витаминная добавка'`. |
+| `feedings_food_fts_idx` | Функциональный GIN по `to_tsvector('russian', food)` для полнотекстового поиска (★★, вариант а). |
+
+### Сравнение планов «до» и «после»
+
+В `demo/lab5.sql` есть три пары запросов. В шагах «до» индексы не удаляются: внутри транзакции `SET LOCAL enable_indexscan = off` и `SET LOCAL enable_bitmapscan = off` временно заставляют PostgreSQL использовать последовательное чтение. `ROLLBACK` возвращает настройки после каждого измерения. В шагах «после» планировщик использует созданные индексы.
+
+| Запрос | План «до» | Время «до», мс | План «после» | Время «после», мс |
+| --- | --- | --- | --- | --- |
+| История кормлений животного (`animal_id = 2`) | `Seq Scan` | **27.737 мс** | `Index Scan` (`feedings_animal_fed_at_idx`) | **0.161 мс** |
+| Кормления смотрителя за период | `Seq Scan` | **38.796 мс** | `Index Only Scan` (`feedings_keeper_fed_at_cover_idx`) | **0.271 мс** |
+| Витаминная добавка | `Seq Scan` | **23.321 мс** | `Bitmap Index Scan` (`feedings_vitamin_fed_at_idx`) | **0.469 мс** |
+
+Дополнительный запрос с `LIKE '%Мяс%'` также выполняет `Seq Scan`: **68.613 мс**. Полнотекстовый запрос `tsvector @@ tsquery` использует `feedings_food_fts_idx`: **0.444 мс**. Это значения из фактического запуска `python -m dbcheck run demo/lab5.sql --sql` в Docker; при повторном запуске время может немного отличаться из-за кеша и нагрузки.
+
+### Когда индекс не используется
+
+В шаге 8 выполняется `food LIKE '%Мяс%'`. Условие ищет подстроку с произвольным началом: обычный B-tree не может использовать такой шаблон как диапазон ключей. GIN-индекс полнотекстового поиска предназначен для `to_tsvector(...) @@ tsquery`, а не для `LIKE`. Поэтому запрос выполняет `Seq Scan`, хотя индексы таблицы существуют. Это демонстрирует ситуацию, когда индекс есть, но не подходит условию запроса.
+
+### Полнотекстовый поиск ★★
+
+Шаг 9 использует `to_tsvector('russian', food) @@ plainto_tsquery('russian', 'витаминная добавка')`. Выражение совпадает с функциональным GIN-индексом `feedings_food_fts_idx`, поэтому PostgreSQL может использовать индексный план. Предыдущий шаг с `LIKE` служит сравнением и ожидает `Seq Scan`.
+
+### Размеры
+
+По фактическому выводу `dbcheck` после запуска в Docker:
+
+| Объект | Размер |
+| --- | ---: |
+| Таблица `feedings` | **10 176 kB** |
+| Все индексы таблицы `feedings` | **15 MB** |
+| Таблица вместе с индексами и вспомогательными данными | **25 MB** |
+| `feedings_keeper_fed_at_cover_idx` | **8 224 kB** |
+| `feedings_animal_fed_at_idx` | **3 768 kB** |
+| `feedings_pkey` | **2 672 kB** |
+| `feedings_food_fts_idx` | **312 kB** |
+| `feedings_vitamin_fed_at_idx` | **16 kB** |
+
+Значения сняты запросами `pg_size_pretty(pg_relation_size(...))`, `pg_indexes_size(...)` и `pg_total_relation_size(...)` из фактического прогона `demo/lab5.sql`.
+

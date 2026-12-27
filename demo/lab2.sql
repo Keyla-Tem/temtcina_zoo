@@ -26,7 +26,7 @@ WHERE s.diet = 'predator'
 ORDER BY e.name, a.name;
 
 -- 3. Кто, кого и чем кормил 14 октября 2026 года?
--- expect: rows 19
+-- expect: rows 347
 SELECT f.fed_at AT TIME ZONE 'Asia/Vladivostok' AS fed_at_vladivostok, a.name AS animal, k.last_name || ' ' || k.first_name AS keeper, f.food, f.amount_kg
 FROM feedings f
 JOIN animals a ON a.id = f.animal_id
@@ -125,13 +125,12 @@ SELECT count(*) AS before FROM feedings;
 DELETE FROM feedings
 WHERE fed_at < TIMESTAMPTZ '2026-01-10 00:00:00+10';
 
--- expect: value 1235
+-- expect: value 118274
 SELECT count(*) AS after FROM feedings;
 
 ROLLBACK;
 
--- 13. Какие три самых тяжёлых животных
--- есть внутри каждого вида?
+-- 13. До трёх самых тяжёлых животных внутри каждого вида?
 WITH ranked_animals AS (
     SELECT
         s.name AS species,
